@@ -1,6 +1,6 @@
 # Architecture
 
-Git-chat is currently headless. Its stable boundary is repository-aware chat,
+git-chat is headless. Its stable boundary is repository-aware chat,
 knowledge storage, and read-only git tooling rather than an application UI.
 
 ## Entry points
@@ -38,11 +38,18 @@ stale answers.
 ## Protocol
 
 `proto/gitchat/v1` remains the source of truth. Buf generates Go messages and
-Connect handlers under `gen/go`. No browser TypeScript client is generated in
-this repository.
+Connect handlers under `gen/go`. Repokit maintains the generated TypeScript
+descriptors in `@jpahd/git-chat-protocol`. Chatworks reexports those same
+objects from its `/proto/auth`, `/proto/chat` and `/proto/repo` entries.
 
 ## User interfaces
 
-There is intentionally no browser, Lit, VS Code, Open VSX, calendar, or code-city
-surface here. Practical repository and knowledge workflows are being rebuilt in
-`pi-webui` against its own typed WebSocket and workspace/session model.
+git-chat does not serve a browser UI. A browser application can use Chatworks
+components with its own hosts or connect them to git-chat. The application
+chooses the repository and connection; the server authorizes each request.
+
+Chatworks' optional history reader accepts a provider. Repokit's git-chat
+provider uses only `ListBranches`, `ListCommits` and `GetDiff`. Other hosts can
+implement the provider around local Git reads. Neither approach turns private
+source annotations into knowledge cards: git-chat has no annotation RPC and
+does not synchronize Repokit's private note store.
