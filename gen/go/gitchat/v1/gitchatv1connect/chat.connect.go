@@ -89,8 +89,8 @@ type ChatServiceClient interface {
 	// GetCard returns the full detail of a single knowledge card, including
 	// provenance (file dependencies).
 	GetCard(context.Context, *connect.Request[v1.GetCardRequest]) (*connect.Response[v1.GetCardResponse], error)
-	// SummarizeActivity returns an LLM-generated summary of recent repo
-	// activity for the chat dashboard.
+	// SummarizeActivity requests a summary of recent repository activity
+	// and suggested follow-up questions. This may invoke a model.
 	SummarizeActivity(context.Context, *connect.Request[v1.SummarizeActivityRequest]) (*connect.Response[v1.SummarizeActivityResponse], error)
 }
 
@@ -272,8 +272,8 @@ type ChatServiceHandler interface {
 	// GetCard returns the full detail of a single knowledge card, including
 	// provenance (file dependencies).
 	GetCard(context.Context, *connect.Request[v1.GetCardRequest]) (*connect.Response[v1.GetCardResponse], error)
-	// SummarizeActivity returns an LLM-generated summary of recent repo
-	// activity for the chat dashboard.
+	// SummarizeActivity requests a summary of recent repository activity
+	// and suggested follow-up questions. This may invoke a model.
 	SummarizeActivity(context.Context, *connect.Request[v1.SummarizeActivityRequest]) (*connect.Response[v1.SummarizeActivityResponse], error)
 }
 

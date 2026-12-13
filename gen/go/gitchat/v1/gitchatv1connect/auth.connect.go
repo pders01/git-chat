@@ -57,8 +57,8 @@ type AuthServiceClient interface {
 	StartPairing(context.Context, *connect.Request[v1.StartPairingRequest]) (*connect.Response[v1.StartPairingResponse], error)
 	// WatchPairing is a server stream that emits exactly one terminal event:
 	// Paired (success) or Expired (TTL exceeded). The stream closes after
-	// emitting its event. The browser must call Claim with the Paired event's
-	// claim_token to actually establish the session.
+	// emitting its event. Call Claim with the Paired event's claim_token
+	// to establish the session.
 	WatchPairing(context.Context, *connect.Request[v1.WatchPairingRequest]) (*connect.ServerStreamForClient[v1.WatchPairingResponse], error)
 	// Claim consumes a Paired event's claim_token and sets the session cookie
 	// on the response. Single-use: a second call with the same token 401s.
@@ -69,11 +69,9 @@ type AuthServiceClient interface {
 	// Refused unless the server is running in local mode.
 	LocalClaim(context.Context, *connect.Request[v1.LocalClaimRequest]) (*connect.Response[v1.LocalClaimResponse], error)
 	// Whoami returns the current principal from the session cookie, or an
-	// empty principal if unauthenticated. Does not 401 on missing auth —
-	// callers use it to decide whether to show the pairing view or the app.
+	// empty principal if unauthenticated. A missing cookie is not an error.
 	Whoami(context.Context, *connect.Request[v1.WhoamiRequest]) (*connect.Response[v1.WhoamiResponse], error)
-	// Logout invalidates the current session cookie server-side and instructs
-	// the browser to clear it via Set-Cookie with Max-Age=0.
+	// Logout invalidates the session and expires the cookie via Set-Cookie.
 	Logout(context.Context, *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error)
 }
 
@@ -175,8 +173,8 @@ type AuthServiceHandler interface {
 	StartPairing(context.Context, *connect.Request[v1.StartPairingRequest]) (*connect.Response[v1.StartPairingResponse], error)
 	// WatchPairing is a server stream that emits exactly one terminal event:
 	// Paired (success) or Expired (TTL exceeded). The stream closes after
-	// emitting its event. The browser must call Claim with the Paired event's
-	// claim_token to actually establish the session.
+	// emitting its event. Call Claim with the Paired event's claim_token
+	// to establish the session.
 	WatchPairing(context.Context, *connect.Request[v1.WatchPairingRequest], *connect.ServerStream[v1.WatchPairingResponse]) error
 	// Claim consumes a Paired event's claim_token and sets the session cookie
 	// on the response. Single-use: a second call with the same token 401s.
@@ -187,11 +185,9 @@ type AuthServiceHandler interface {
 	// Refused unless the server is running in local mode.
 	LocalClaim(context.Context, *connect.Request[v1.LocalClaimRequest]) (*connect.Response[v1.LocalClaimResponse], error)
 	// Whoami returns the current principal from the session cookie, or an
-	// empty principal if unauthenticated. Does not 401 on missing auth —
-	// callers use it to decide whether to show the pairing view or the app.
+	// empty principal if unauthenticated. A missing cookie is not an error.
 	Whoami(context.Context, *connect.Request[v1.WhoamiRequest]) (*connect.Response[v1.WhoamiResponse], error)
-	// Logout invalidates the current session cookie server-side and instructs
-	// the browser to clear it via Set-Cookie with Max-Age=0.
+	// Logout invalidates the session and expires the cookie via Set-Cookie.
 	Logout(context.Context, *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error)
 }
 

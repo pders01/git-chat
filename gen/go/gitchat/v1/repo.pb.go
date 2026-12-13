@@ -877,7 +877,7 @@ type CommitEntry struct {
 	Additions     int32                  `protobuf:"varint,8,opt,name=additions,proto3" json:"additions,omitempty"`                           // total lines added
 	Deletions     int32                  `protobuf:"varint,9,opt,name=deletions,proto3" json:"deletions,omitempty"`                           // total lines removed
 	Body          string                 `protobuf:"bytes,10,opt,name=body,proto3" json:"body,omitempty"`                                     // full commit body (after subject + blank line)
-	ParentShas    []string               `protobuf:"bytes,11,rep,name=parent_shas,json=parentShas,proto3" json:"parent_shas,omitempty"`       // parent commit SHAs (for graph rendering)
+	ParentShas    []string               `protobuf:"bytes,11,rep,name=parent_shas,json=parentShas,proto3" json:"parent_shas,omitempty"`       // parent commit IDs in Git order
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1184,10 +1184,8 @@ type CompareBranchesRequest struct {
 	RepoId  string                 `protobuf:"bytes,1,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
 	BaseRef string                 `protobuf:"bytes,2,opt,name=base_ref,json=baseRef,proto3" json:"base_ref,omitempty"` // e.g. "main"
 	HeadRef string                 `protobuf:"bytes,3,opt,name=head_ref,json=headRef,proto3" json:"head_ref,omitempty"` // e.g. "feature-branch"
-	// detect_renames: when true, the server runs rename detection
-	// (similarity matrix over all added+deleted blobs). Expensive on
-	// wide diffs — clients set this on a second, background request
-	// after the initial fast render has landed.
+	// Rename detection compares added and deleted blobs and can be
+	// expensive for wide diffs.
 	DetectRenames bool `protobuf:"varint,4,opt,name=detect_renames,json=detectRenames,proto3" json:"detect_renames,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1396,7 +1394,7 @@ type GetDiffRequest struct {
 	RepoId  string                 `protobuf:"bytes,1,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
 	FromRef string                 `protobuf:"bytes,2,opt,name=from_ref,json=fromRef,proto3" json:"from_ref,omitempty"` // branch/SHA; empty = parent of to_ref
 	ToRef   string                 `protobuf:"bytes,3,opt,name=to_ref,json=toRef,proto3" json:"to_ref,omitempty"`       // branch/SHA; empty = HEAD
-	Path    string                 `protobuf:"bytes,4,opt,name=path,proto3" json:"path,omitempty"`                      // file path on the to side (required)
+	Path    string                 `protobuf:"bytes,4,opt,name=path,proto3" json:"path,omitempty"`                      // path on the to side; empty for the entire change
 	// detect_renames: same semantics as on CompareBranchesRequest.
 	// Only affects the whole-commit (path="") response; single-file
 	// diffs don't care about renames.
@@ -1407,18 +1405,11 @@ type GetDiffRequest struct {
 	// which doesn't exist for a rename and silently collapses the
 	// diff to add-only.
 	FromPath string `protobuf:"bytes,6,opt,name=from_path,json=fromPath,proto3" json:"from_path,omitempty"`
-	// full_range: when true, skip the file-count and patch-byte caps
-	// that normally protect us from rendering huge branch-vs-branch
-	// diffs. Set by callers who picked an explicit range (compare-view)
-	// and need the complete diff. Per-file stats are always accurate
-	// regardless of this flag.
+	// Request the full range instead of the default capped patch.
+	// Hard work and response limits still apply.
 	FullRange bool `protobuf:"varint,7,opt,name=full_range,json=fullRange,proto3" json:"full_range,omitempty"`
-	// files_only: when true (whole-commit path only), the server skips
-	// generating the aggregate unified patch and returns just the file
-	// list with per-file stats. Compare-view uses this on initial load
-	// so the sidebar populates without transferring a multi-megabyte
-	// patch no one has asked to see yet. Fetching the aggregate later
-	// is a second GetDiff with files_only=false.
+	// For a whole change, return file metadata and statistics without
+	// generating the aggregate unified patch.
 	FilesOnly     bool `protobuf:"varint,8,opt,name=files_only,json=filesOnly,proto3" json:"files_only,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1515,7 +1506,7 @@ type GetDiffResponse struct {
 	UnifiedDiff   string                 `protobuf:"bytes,1,opt,name=unified_diff,json=unifiedDiff,proto3" json:"unified_diff,omitempty"` // `diff --git` style unified patch
 	FromCommit    string                 `protobuf:"bytes,2,opt,name=from_commit,json=fromCommit,proto3" json:"from_commit,omitempty"`    // resolved from_ref
 	ToCommit      string                 `protobuf:"bytes,3,opt,name=to_commit,json=toCommit,proto3" json:"to_commit,omitempty"`          // resolved to_ref
-	Empty         bool                   `protobuf:"varint,4,opt,name=empty,proto3" json:"empty,omitempty"`                               // true if the file is unchanged between refs
+	Empty         bool                   `protobuf:"varint,4,opt,name=empty,proto3" json:"empty,omitempty"`                               // true if there are no changes in scope
 	Files         []*ChangedFile         `protobuf:"bytes,5,rep,name=files,proto3" json:"files,omitempty"`                                // per-file metadata (whole-commit diffs only)
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2108,12 +2099,8 @@ type GetFileChurnMapRequest struct {
 	Ref            string                 `protobuf:"bytes,2,opt,name=ref,proto3" json:"ref,omitempty"`
 	SinceTimestamp int64                  `protobuf:"varint,3,opt,name=since_timestamp,json=sinceTimestamp,proto3" json:"since_timestamp,omitempty"`
 	UntilTimestamp int64                  `protobuf:"varint,4,opt,name=until_timestamp,json=untilTimestamp,proto3" json:"until_timestamp,omitempty"`
-	// Per-request override for the commit scan cap. Zero means "use the
-	// server default" (GITCHAT_MAX_CHURN_COMMITS). Non-zero is clamped
-	// against a hard safety ceiling on the server so a misbehaving
-	// client can't ask for a trillion commits. The frontend sends a
-	// large value when the user explicitly picks "all history" so those
-	// stats aren't capped at 5k on a 60k-commit repo.
+	// Override the commit scan cap. Zero uses GITCHAT_MAX_CHURN_COMMITS.
+	// The server enforces a hard upper bound.
 	MaxCommits    int32 `protobuf:"varint,5,opt,name=max_commits,json=maxCommits,proto3" json:"max_commits,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2283,26 +2270,17 @@ func (x *FileChurn) GetTopAuthor() string {
 type GetFileChurnMapResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Files []*FileChurn           `protobuf:"bytes,1,rep,name=files,proto3" json:"files,omitempty"`
-	// Oldest commit reachable from ref (first_commit_timestamp) and
-	// newest (last_commit_timestamp). The client uses these as the
-	// slider's outer bounds so "all history" spans from the repo's
-	// initial commit — file.last_modified alone would clip the range
-	// to the oldest surviving file's last touch.
+	// Oldest and newest commit timestamps reachable from the ref,
+	// independent of the last modification times of individual files.
 	FirstCommitTimestamp int64 `protobuf:"varint,2,opt,name=first_commit_timestamp,json=firstCommitTimestamp,proto3" json:"first_commit_timestamp,omitempty"`
 	LastCommitTimestamp  int64 `protobuf:"varint,3,opt,name=last_commit_timestamp,json=lastCommitTimestamp,proto3" json:"last_commit_timestamp,omitempty"`
-	// Number of commits actually aggregated for this response, and
-	// whether the server's per-request cap was hit (meaning older
-	// commits in the requested window were skipped). Surfaced so the
-	// client can label the stats as "showing last N commits" instead
-	// of presenting partial sums as the repo's total truth.
+	// Number of commits aggregated, whether the scan reached its cap
+	// and the effective scan limit. Capped totals may omit older commits.
 	CommitsScanned    int32 `protobuf:"varint,4,opt,name=commits_scanned,json=commitsScanned,proto3" json:"commits_scanned,omitempty"`
 	CapReached        bool  `protobuf:"varint,5,opt,name=cap_reached,json=capReached,proto3" json:"cap_reached,omitempty"`
 	MaxCommitsScanned int32 `protobuf:"varint,6,opt,name=max_commits_scanned,json=maxCommitsScanned,proto3" json:"max_commits_scanned,omitempty"`
-	// Actual timestamp of the oldest commit the server walked for this
-	// response. On a capped scan this is newer than since_timestamp in
-	// the request; the client uses it to position the slider / since
-	// date at the true data boundary so "slider at left" never lies
-	// about showing all history while the server silently truncated.
+	// Timestamp of the oldest commit scanned. This may be newer than
+	// since_timestamp when the scan is capped.
 	EffectiveSinceTimestamp int64 `protobuf:"varint,7,opt,name=effective_since_timestamp,json=effectiveSinceTimestamp,proto3" json:"effective_since_timestamp,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache

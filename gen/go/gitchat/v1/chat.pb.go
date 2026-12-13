@@ -351,10 +351,8 @@ type ChatMessage struct {
 	TokenCountIn  int32                  `protobuf:"varint,6,opt,name=token_count_in,json=tokenCountIn,proto3" json:"token_count_in,omitempty"`
 	TokenCountOut int32                  `protobuf:"varint,7,opt,name=token_count_out,json=tokenCountOut,proto3" json:"token_count_out,omitempty"`
 	CreatedAt     int64                  `protobuf:"varint,8,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	// Files the user attached when sending this turn. Only populated on
-	// user turns. `data` is included on transcript fetches so the UI can
-	// render thumbnails inline without a second round-trip; day-one
-	// upload caps keep the payload small.
+	// Attachments are present only on user turns. Transcript responses
+	// include the attachment data.
 	Attachments []*Attachment `protobuf:"bytes,9,rep,name=attachments,proto3" json:"attachments,omitempty"`
 	// Tool invocations the assistant made during this turn, in order.
 	// Only populated on assistant turns. Replayed into the LLM prompt
@@ -823,15 +821,9 @@ type SendMessageRequest struct {
 	SessionId string `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	RepoId    string `protobuf:"bytes,2,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
 	Text      string `protobuf:"bytes,3,opt,name=text,proto3" json:"text,omitempty"`
-	// Edit / regenerate hook. When non-empty, the server deletes this
-	// message and every message after it from the session before
-	// appending `text` as a new user turn. Covers two UX flows:
-	//   - Edit a user message: client sends replace_from_message_id =
-	//     old user id, text = new user text. Old pair gets replaced.
-	//   - Regenerate an assistant response: client sends
-	//     replace_from_message_id = preceding user id, text = same
-	//     preceding user text. The old user+assistant pair is dropped
-	//     and a fresh turn runs against identical input.
+	// If set, delete this message and every later message before appending
+	// the new user turn. To edit or regenerate, supply the original user
+	// message ID and the revised or original input, respectively.
 	ReplaceFromMessageId string `protobuf:"bytes,4,opt,name=replace_from_message_id,json=replaceFromMessageId,proto3" json:"replace_from_message_id,omitempty"`
 	// Files uploaded alongside the message. Images go into multimodal
 	// prompt blocks; plain-text attachments are folded into the message
@@ -906,8 +898,8 @@ func (x *SendMessageRequest) GetAttachments() []*Attachment {
 	return nil
 }
 
-// MessageChunk is the server-streamed response shape. Exactly one chunk
-// per call carries Done; subclient code should terminate on that marker.
+// MessageChunk carries a streamed response. Done terminates a successful
+// stream. A transport error may end the stream before Done.
 type MessageChunk struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Kind:
@@ -1033,7 +1025,7 @@ type MessageChunk_Token struct {
 }
 
 type MessageChunk_Done struct {
-	Done *Done `protobuf:"bytes,2,opt,name=done,proto3,oneof"` // terminal chunk, always present
+	Done *Done `protobuf:"bytes,2,opt,name=done,proto3,oneof"` // terminal chunk
 }
 
 type MessageChunk_CardHit struct {
@@ -1061,20 +1053,13 @@ type MessageChunk_ToolCall struct {
 }
 
 type MessageChunk_ToolResult struct {
-	// Result of a prior ToolCall. One ToolResult per ToolCall, in
-	// the same order. Sent on the wire so the UI can render the
-	// call-and-result pair inline without needing a second round-
-	// trip to fetch it.
+	// Result of a prior ToolCall, in call order.
 	ToolResult *ToolResult `protobuf:"bytes,6,opt,name=tool_result,json=toolResult,proto3,oneof"`
 }
 
 type MessageChunk_Thinking struct {
-	// Reasoning-model chain-of-thought delta. Streams alongside
-	// normal token chunks for models that emit a separate
-	// thinking / reasoning_content channel (Qwen3, DeepSeek-R1,
-	// Claude with extended thinking, …). The UI surfaces these in a
-	// collapsible "thinking" region above the reply so the trace is
-	// visible but not mixed into the assistant's prose.
+	// Incremental reasoning output from models that emit a separate
+	// channel. Not part of the assistant's reply text.
 	Thinking string `protobuf:"bytes,7,opt,name=thinking,proto3,oneof"`
 }
 
@@ -1155,10 +1140,8 @@ func (x *ToolCall) GetArgsJson() string {
 	return ""
 }
 
-// ToolResult carries a tool handler's output back to the UI (and in
-// history replays, back to the model). is_error indicates the handler
-// raised an error; the content still carries the rendered error
-// message so the model can adapt.
+// ToolResult carries tool output. On failure is_error is true and
+// content describes the error.
 type ToolResult struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`           // matches ToolCall.id
@@ -1223,11 +1206,8 @@ type Started struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	UserMessageId string                 `protobuf:"bytes,1,opt,name=user_message_id,json=userMessageId,proto3" json:"user_message_id,omitempty"`
 	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"` // non-empty on first turn of a new session
-	// Soft degradations the server applied to the request before
-	// calling the LLM. Each entry is a plain-text line the UI should
-	// surface alongside the turn — for example "images stripped because
-	// model X does not support vision". The stream still runs to
-	// completion; warnings never fail the request.
+	// Nonfatal changes to the request before model invocation, such as
+	// omitting images for a model that does not support vision.
 	Warnings      []string `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1284,9 +1264,7 @@ func (x *Started) GetWarnings() []string {
 	return nil
 }
 
-// KnowledgeCardHit carries a cached answer from the knowledge base.
-// The client renders it like an assistant turn but with a visual badge
-// indicating it came from cache, not a fresh LLM call.
+// KnowledgeCardHit carries a cached answer rather than a new model reply.
 type KnowledgeCardHit struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	CardId        string                 `protobuf:"bytes,1,opt,name=card_id,json=cardId,proto3" json:"card_id,omitempty"`

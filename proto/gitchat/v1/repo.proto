@@ -27,13 +27,11 @@ service RepoService {
   // repository root.
   rpc ListTree(ListTreeRequest) returns (ListTreeResponse);
 
-  // GetFile returns the contents of a blob at a given path under a given
-  // ref. Files larger than max_bytes are returned with content truncated
-  // and truncated=true so the UI can show a partial view.
+  // GetFile reads a blob at a given path and ref. When content exceeds
+  // the byte limit, the response includes a prefix and truncated=true.
   rpc GetFile(GetFileRequest) returns (GetFileResponse);
 
-  // ListCommits returns recent commits on a branch, newest first.
-  // Used by the commit-log view (third tab alongside chat and browse).
+  // ListCommits returns recent commits reachable from a ref, newest first.
   rpc ListCommits(ListCommitsRequest) returns (ListCommitsResponse);
 
   // GetBlame returns per-line author attribution for a file at a given ref.
@@ -42,15 +40,9 @@ service RepoService {
   // CompareBranches returns the list of files changed between two refs.
   rpc CompareBranches(CompareBranchesRequest) returns (CompareBranchesResponse);
 
-  // GetDiff returns a unified diff for a single file between two refs.
-  // Introduced in M4 as the backend for chat-embedded diff primitives:
-  // the LLM emits `[[diff from=X to=Y path=Z]]` markers in its prose,
-  // the client detects them and calls this RPC to pull actual content.
-  //
-  // Empty from_ref defaults to the parent of to_ref (i.e. "what did
-  // this commit change to this file"). Empty to_ref defaults to HEAD.
-  // The returned diff is a plain text unified patch suitable for
-  // Shiki's `diff` grammar or the @pierre/diffs renderer.
+  // GetDiff compares two revisions for one file or the entire change.
+  // An empty to_ref selects HEAD. An empty from_ref selects the parent
+  // of to_ref, or the empty tree for a root commit.
   rpc GetDiff(GetDiffRequest) returns (GetDiffResponse);
 
   // GetStatus returns the working tree status: staged, unstaged, and
@@ -195,7 +187,7 @@ message CommitEntry {
   int32  additions = 8;       // total lines added
   int32  deletions = 9;       // total lines removed
   string body = 10;           // full commit body (after subject + blank line)
-  repeated string parent_shas = 11;  // parent commit SHAs (for graph rendering)
+  repeated string parent_shas = 11;  // parent commit IDs in Git order
 }
 
 // ─── GetBlame ───────────────────────────────────────────────────────────
@@ -223,10 +215,8 @@ message CompareBranchesRequest {
   string repo_id = 1;
   string base_ref = 2;   // e.g. "main"
   string head_ref = 3;   // e.g. "feature-branch"
-  // detect_renames: when true, the server runs rename detection
-  // (similarity matrix over all added+deleted blobs). Expensive on
-  // wide diffs — clients set this on a second, background request
-  // after the initial fast render has landed.
+  // Rename detection compares added and deleted blobs and can be
+  // expensive for wide diffs.
   bool detect_renames = 4;
 }
 
@@ -252,7 +242,7 @@ message GetDiffRequest {
   string repo_id = 1;
   string from_ref = 2;  // branch/SHA; empty = parent of to_ref
   string to_ref = 3;    // branch/SHA; empty = HEAD
-  string path = 4;      // file path on the to side (required)
+  string path = 4;      // path on the to side; empty for the entire change
   // detect_renames: same semantics as on CompareBranchesRequest.
   // Only affects the whole-commit (path="") response; single-file
   // diffs don't care about renames.
@@ -263,18 +253,11 @@ message GetDiffRequest {
   // which doesn't exist for a rename and silently collapses the
   // diff to add-only.
   string from_path = 6;
-  // full_range: when true, skip the file-count and patch-byte caps
-  // that normally protect us from rendering huge branch-vs-branch
-  // diffs. Set by callers who picked an explicit range (compare-view)
-  // and need the complete diff. Per-file stats are always accurate
-  // regardless of this flag.
+  // Request the full range instead of the default capped patch.
+  // Hard work and response limits still apply.
   bool full_range = 7;
-  // files_only: when true (whole-commit path only), the server skips
-  // generating the aggregate unified patch and returns just the file
-  // list with per-file stats. Compare-view uses this on initial load
-  // so the sidebar populates without transferring a multi-megabyte
-  // patch no one has asked to see yet. Fetching the aggregate later
-  // is a second GetDiff with files_only=false.
+  // For a whole change, return file metadata and statistics without
+  // generating the aggregate unified patch.
   bool files_only = 8;
 }
 
@@ -282,7 +265,7 @@ message GetDiffResponse {
   string unified_diff = 1;  // `diff --git` style unified patch
   string from_commit = 2;   // resolved from_ref
   string to_commit = 3;     // resolved to_ref
-  bool   empty = 4;         // true if the file is unchanged between refs
+  bool   empty = 4;         // true if there are no changes in scope
   repeated ChangedFile files = 5;  // per-file metadata (whole-commit diffs only)
 }
 
@@ -342,12 +325,8 @@ message GetFileChurnMapRequest {
   string ref = 2;
   int64 since_timestamp = 3;
   int64 until_timestamp = 4;
-  // Per-request override for the commit scan cap. Zero means "use the
-  // server default" (GITCHAT_MAX_CHURN_COMMITS). Non-zero is clamped
-  // against a hard safety ceiling on the server so a misbehaving
-  // client can't ask for a trillion commits. The frontend sends a
-  // large value when the user explicitly picks "all history" so those
-  // stats aren't capped at 5k on a 60k-commit repo.
+  // Override the commit scan cap. Zero uses GITCHAT_MAX_CHURN_COMMITS.
+  // The server enforces a hard upper bound.
   int32 max_commits = 5;
 }
 
@@ -367,26 +346,17 @@ message FileChurn {
 
 message GetFileChurnMapResponse {
   repeated FileChurn files = 1;
-  // Oldest commit reachable from ref (first_commit_timestamp) and
-  // newest (last_commit_timestamp). The client uses these as the
-  // slider's outer bounds so "all history" spans from the repo's
-  // initial commit — file.last_modified alone would clip the range
-  // to the oldest surviving file's last touch.
+  // Oldest and newest commit timestamps reachable from the ref,
+  // independent of the last modification times of individual files.
   int64 first_commit_timestamp = 2;
   int64 last_commit_timestamp = 3;
-  // Number of commits actually aggregated for this response, and
-  // whether the server's per-request cap was hit (meaning older
-  // commits in the requested window were skipped). Surfaced so the
-  // client can label the stats as "showing last N commits" instead
-  // of presenting partial sums as the repo's total truth.
+  // Number of commits aggregated, whether the scan reached its cap
+  // and the effective scan limit. Capped totals may omit older commits.
   int32 commits_scanned = 4;
   bool cap_reached = 5;
   int32 max_commits_scanned = 6;
-  // Actual timestamp of the oldest commit the server walked for this
-  // response. On a capped scan this is newer than since_timestamp in
-  // the request; the client uses it to position the slider / since
-  // date at the true data boundary so "slider at left" never lies
-  // about showing all history while the server silently truncated.
+  // Timestamp of the oldest commit scanned. This may be newer than
+  // since_timestamp when the scan is capped.
   int64 effective_since_timestamp = 7;
 }
 

@@ -50,8 +50,8 @@ service ChatService {
   // provenance (file dependencies).
   rpc GetCard(GetCardRequest) returns (GetCardResponse);
 
-  // SummarizeActivity returns an LLM-generated summary of recent repo
-  // activity for the chat dashboard.
+  // SummarizeActivity requests a summary of recent repository activity
+  // and suggested follow-up questions. This may invoke a model.
   rpc SummarizeActivity(SummarizeActivityRequest) returns (SummarizeActivityResponse);
 }
 
@@ -104,10 +104,8 @@ message ChatMessage {
   int32 token_count_in = 6;
   int32 token_count_out = 7;
   int64 created_at = 8;
-  // Files the user attached when sending this turn. Only populated on
-  // user turns. `data` is included on transcript fetches so the UI can
-  // render thumbnails inline without a second round-trip; day-one
-  // upload caps keep the payload small.
+  // Attachments are present only on user turns. Transcript responses
+  // include the attachment data.
   repeated Attachment attachments = 9;
   // Tool invocations the assistant made during this turn, in order.
   // Only populated on assistant turns. Replayed into the LLM prompt
@@ -163,15 +161,9 @@ message SendMessageRequest {
   string session_id = 1;
   string repo_id = 2;
   string text = 3;
-  // Edit / regenerate hook. When non-empty, the server deletes this
-  // message and every message after it from the session before
-  // appending `text` as a new user turn. Covers two UX flows:
-  //   - Edit a user message: client sends replace_from_message_id =
-  //     old user id, text = new user text. Old pair gets replaced.
-  //   - Regenerate an assistant response: client sends
-  //     replace_from_message_id = preceding user id, text = same
-  //     preceding user text. The old user+assistant pair is dropped
-  //     and a fresh turn runs against identical input.
+  // If set, delete this message and every later message before appending
+  // the new user turn. To edit or regenerate, supply the original user
+  // message ID and the revised or original input, respectively.
   string replace_from_message_id = 4;
   // Files uploaded alongside the message. Images go into multimodal
   // prompt blocks; plain-text attachments are folded into the message
@@ -179,12 +171,12 @@ message SendMessageRequest {
   repeated Attachment attachments = 5;
 }
 
-// MessageChunk is the server-streamed response shape. Exactly one chunk
-// per call carries Done; subclient code should terminate on that marker.
+// MessageChunk carries a streamed response. Done terminates a successful
+// stream. A transport error may end the stream before Done.
 message MessageChunk {
   oneof kind {
     string token = 1;     // incremental assistant text
-    Done done = 2;        // terminal chunk, always present
+    Done done = 2;        // terminal chunk
     // M5: fast-path answer from the knowledge base, bypassing the LLM.
     // Sent as a single chunk before Done when a valid card matches.
     KnowledgeCardHit card_hit = 3;
@@ -200,17 +192,10 @@ message MessageChunk {
     // assembled. The server follows up with ToolResult once the
     // handler has run.
     ToolCall tool_call = 5;
-    // Result of a prior ToolCall. One ToolResult per ToolCall, in
-    // the same order. Sent on the wire so the UI can render the
-    // call-and-result pair inline without needing a second round-
-    // trip to fetch it.
+    // Result of a prior ToolCall, in call order.
     ToolResult tool_result = 6;
-    // Reasoning-model chain-of-thought delta. Streams alongside
-    // normal token chunks for models that emit a separate
-    // thinking / reasoning_content channel (Qwen3, DeepSeek-R1,
-    // Claude with extended thinking, …). The UI surfaces these in a
-    // collapsible "thinking" region above the reply so the trace is
-    // visible but not mixed into the assistant's prose.
+    // Incremental reasoning output from models that emit a separate
+    // channel. Not part of the assistant's reply text.
     string thinking = 7;
   }
 }
@@ -224,10 +209,8 @@ message ToolCall {
   string args_json = 3;  // JSON object matching the tool's input schema
 }
 
-// ToolResult carries a tool handler's output back to the UI (and in
-// history replays, back to the model). is_error indicates the handler
-// raised an error; the content still carries the rendered error
-// message so the model can adapt.
+// ToolResult carries tool output. On failure is_error is true and
+// content describes the error.
 message ToolResult {
   string id = 1;           // matches ToolCall.id
   string content = 2;      // tool output, capped per-tool
@@ -237,17 +220,12 @@ message ToolResult {
 message Started {
   string user_message_id = 1;
   string session_id = 2;  // non-empty on first turn of a new session
-  // Soft degradations the server applied to the request before
-  // calling the LLM. Each entry is a plain-text line the UI should
-  // surface alongside the turn — for example "images stripped because
-  // model X does not support vision". The stream still runs to
-  // completion; warnings never fail the request.
+  // Nonfatal changes to the request before model invocation, such as
+  // omitting images for a model that does not support vision.
   repeated string warnings = 3;
 }
 
-// KnowledgeCardHit carries a cached answer from the knowledge base.
-// The client renders it like an assistant turn but with a visual badge
-// indicating it came from cache, not a fresh LLM call.
+// KnowledgeCardHit carries a cached answer rather than a new model reply.
 message KnowledgeCardHit {
   string card_id = 1;
   string answer_md = 2;     // the frozen markdown answer

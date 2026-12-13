@@ -103,26 +103,18 @@ type RepoServiceClient interface {
 	// `path` is the slash-separated directory path; empty string means the
 	// repository root.
 	ListTree(context.Context, *connect.Request[v1.ListTreeRequest]) (*connect.Response[v1.ListTreeResponse], error)
-	// GetFile returns the contents of a blob at a given path under a given
-	// ref. Files larger than max_bytes are returned with content truncated
-	// and truncated=true so the UI can show a partial view.
+	// GetFile reads a blob at a given path and ref. When content exceeds
+	// the byte limit, the response includes a prefix and truncated=true.
 	GetFile(context.Context, *connect.Request[v1.GetFileRequest]) (*connect.Response[v1.GetFileResponse], error)
-	// ListCommits returns recent commits on a branch, newest first.
-	// Used by the commit-log view (third tab alongside chat and browse).
+	// ListCommits returns recent commits reachable from a ref, newest first.
 	ListCommits(context.Context, *connect.Request[v1.ListCommitsRequest]) (*connect.Response[v1.ListCommitsResponse], error)
 	// GetBlame returns per-line author attribution for a file at a given ref.
 	GetBlame(context.Context, *connect.Request[v1.GetBlameRequest]) (*connect.Response[v1.GetBlameResponse], error)
 	// CompareBranches returns the list of files changed between two refs.
 	CompareBranches(context.Context, *connect.Request[v1.CompareBranchesRequest]) (*connect.Response[v1.CompareBranchesResponse], error)
-	// GetDiff returns a unified diff for a single file between two refs.
-	// Introduced in M4 as the backend for chat-embedded diff primitives:
-	// the LLM emits `[[diff from=X to=Y path=Z]]` markers in its prose,
-	// the client detects them and calls this RPC to pull actual content.
-	//
-	// Empty from_ref defaults to the parent of to_ref (i.e. "what did
-	// this commit change to this file"). Empty to_ref defaults to HEAD.
-	// The returned diff is a plain text unified patch suitable for
-	// Shiki's `diff` grammar or the @pierre/diffs renderer.
+	// GetDiff compares two revisions for one file or the entire change.
+	// An empty to_ref selects HEAD. An empty from_ref selects the parent
+	// of to_ref, or the empty tree for a root commit.
 	GetDiff(context.Context, *connect.Request[v1.GetDiffRequest]) (*connect.Response[v1.GetDiffResponse], error)
 	// GetStatus returns the working tree status: staged, unstaged, and
 	// untracked files. Diffs are fetched separately via GetWorkingTreeDiff.
@@ -438,26 +430,18 @@ type RepoServiceHandler interface {
 	// `path` is the slash-separated directory path; empty string means the
 	// repository root.
 	ListTree(context.Context, *connect.Request[v1.ListTreeRequest]) (*connect.Response[v1.ListTreeResponse], error)
-	// GetFile returns the contents of a blob at a given path under a given
-	// ref. Files larger than max_bytes are returned with content truncated
-	// and truncated=true so the UI can show a partial view.
+	// GetFile reads a blob at a given path and ref. When content exceeds
+	// the byte limit, the response includes a prefix and truncated=true.
 	GetFile(context.Context, *connect.Request[v1.GetFileRequest]) (*connect.Response[v1.GetFileResponse], error)
-	// ListCommits returns recent commits on a branch, newest first.
-	// Used by the commit-log view (third tab alongside chat and browse).
+	// ListCommits returns recent commits reachable from a ref, newest first.
 	ListCommits(context.Context, *connect.Request[v1.ListCommitsRequest]) (*connect.Response[v1.ListCommitsResponse], error)
 	// GetBlame returns per-line author attribution for a file at a given ref.
 	GetBlame(context.Context, *connect.Request[v1.GetBlameRequest]) (*connect.Response[v1.GetBlameResponse], error)
 	// CompareBranches returns the list of files changed between two refs.
 	CompareBranches(context.Context, *connect.Request[v1.CompareBranchesRequest]) (*connect.Response[v1.CompareBranchesResponse], error)
-	// GetDiff returns a unified diff for a single file between two refs.
-	// Introduced in M4 as the backend for chat-embedded diff primitives:
-	// the LLM emits `[[diff from=X to=Y path=Z]]` markers in its prose,
-	// the client detects them and calls this RPC to pull actual content.
-	//
-	// Empty from_ref defaults to the parent of to_ref (i.e. "what did
-	// this commit change to this file"). Empty to_ref defaults to HEAD.
-	// The returned diff is a plain text unified patch suitable for
-	// Shiki's `diff` grammar or the @pierre/diffs renderer.
+	// GetDiff compares two revisions for one file or the entire change.
+	// An empty to_ref selects HEAD. An empty from_ref selects the parent
+	// of to_ref, or the empty tree for a root commit.
 	GetDiff(context.Context, *connect.Request[v1.GetDiffRequest]) (*connect.Response[v1.GetDiffResponse], error)
 	// GetStatus returns the working tree status: staged, unstaged, and
 	// untracked files. Diffs are fetched separately via GetWorkingTreeDiff.
