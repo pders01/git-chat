@@ -403,20 +403,12 @@ func TestListSessionsAndDelete(t *testing.T) {
 	}
 }
 
-// TestHistoryDiffMarkerExpansion verifies that when a prior assistant
-// turn contains a `[[diff …]]` marker, the next turn's LLM request
-// has the marker replaced with a fenced diff code block carrying
-// real patch content. Without this, follow-up questions like
-// "explain those changes" hit a dead end because the LLM's context
-// only holds the raw marker text.
-func TestHistoryDiffMarkerExpansion(t *testing.T) {
+// Replaying a historical answer must not turn its text into a new Git read.
+func TestHistoryKeepsLegacyDiffMarkersLiteral(t *testing.T) {
 	rig := newRig(t)
 	ctx := context.Background()
 
-	// Turn 1: ask a question; the fake LLM emits "[[diff]]" as its
-	// response. We override the Reply field so the assistant turn
-	// persisted in history contains the marker.
-	rig.LLM.Reply = "Here [[diff]] it is."
+	rig.LLM.Reply = "Here [[diff]] it is. `[[diff path=README.md]]`"
 	stream, err := rig.Client.SendMessage(ctx, connect.NewRequest(&gitchatv1.SendMessageRequest{
 		RepoId: rig.RepoID,
 		Text:   "show me the last change",
@@ -424,16 +416,16 @@ func TestHistoryDiffMarkerExpansion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("send 1: %v", err)
 	}
-	_, done := drain(t, stream)
+	answer, done := drain(t, stream)
+	if !strings.Contains(answer, "[[diff]]") || !strings.Contains(answer, "`[[diff path=README.md]]`") {
+		t.Fatalf("markers changed in stream: %q", answer)
+	}
 	if done == nil || done.SessionId == "" {
 		t.Fatal("expected turn 1 to produce a session id")
 	}
 	sessionID := done.SessionId
 
-	// Turn 2: continue the SAME session by passing its id. The
-	// prompt the server sends to the fake LLM should contain the
-	// prior assistant turn with the marker *expanded* into real
-	// patch text, not the raw marker.
+	// Follow up in the same session, inspecting the actual request below.
 	rig.LLM.Reply = "ok"
 	stream2, err := rig.Client.SendMessage(ctx, connect.NewRequest(&gitchatv1.SendMessageRequest{
 		SessionId: sessionID,
@@ -455,27 +447,8 @@ func TestHistoryDiffMarkerExpansion(t *testing.T) {
 			break
 		}
 	}
-	if assistantInHistory == "" {
-		t.Fatal("expected an assistant turn in the second request's history")
-	}
-	if strings.Contains(assistantInHistory, "[[diff]]") {
-		t.Fatalf("expected marker to be expanded, still contains [[diff]]:\n%s",
-			assistantInHistory)
-	}
-	if !strings.Contains(assistantInHistory, "```diff") {
-		t.Fatalf("expected fenced diff block in expansion, got:\n%s",
-			assistantInHistory)
-	}
-	// The fixture has an initial commit, so HEAD has no parent. The
-	// whole-commit diff against HEAD^ would actually fail — but our
-	// fixture has TWO commits? No, just one. This test uses the
-	// "base" fixture where there's only one commit, so the whole-
-	// commit diff against parent is the initial add of the files.
-	// Either way: content should mention one of the fixture files.
-	if !strings.Contains(assistantInHistory, "main.go") &&
-		!strings.Contains(assistantInHistory, "README.md") {
-		t.Fatalf("expected fixture file path in expanded diff, got:\n%s",
-			assistantInHistory)
+	if assistantInHistory != answer {
+		t.Fatalf("history changed: got %q, want %q", assistantInHistory, answer)
 	}
 }
 

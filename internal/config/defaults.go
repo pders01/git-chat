@@ -15,7 +15,6 @@ func RegisterDefaults(r *Registry) {
 	r.Register("GITCHAT_MAX_FILE_BYTES", "4096", "Per @-file injection cap (bytes)", "chat")
 	r.Register("GITCHAT_MAX_TOTAL_INJECT", "12288", "Total @-file budget per turn (bytes)", "chat")
 	r.Register("GITCHAT_MAX_BASELINE_BYTES", "4096", "Overview doc cap (bytes)", "chat")
-	r.Register("GITCHAT_MAX_HISTORY_DIFF", "4096", "Per-diff cap in history expansion (bytes)", "chat")
 	r.Register("GITCHAT_MAX_TREE_LINES", "60", "Max tree lines in context", "chat")
 	r.Register("GITCHAT_MAX_TREE_BYTES", "2048", "Max tree bytes in context", "chat")
 	r.Register("GITCHAT_RECENT_COMMITS", "5", "Recent commits included in context", "chat")
@@ -26,13 +25,9 @@ func RegisterDefaults(r *Registry) {
 	r.Register("GITCHAT_CARD_TIMEOUT", "10s", "Timeout for knowledge card operations", "chat")
 	r.Register("GITCHAT_KB_PROMOTION_THRESHOLD", "2", "Similar-question count before KB promotion", "chat")
 
-	// ── safety rails / spend caps ────────────────────────────────
-	// These guard against runaway agentic loops and unbounded spend.
-	// Defaults are generous enough for interactive use but low enough
-	// that a stuck loop or rogue tool-call sequence can't keep going.
+	// Per-turn limits on the agentic tool loop, not a monetary budget.
 	r.Register("GITCHAT_TOOL_LOOP_MAX", "8", "Max rounds in the agentic tool-use loop per turn", "safety")
 	r.Register("GITCHAT_TOOL_LOOP_MAX_TOKENS", "100000", "Max cumulative tokens per turn (across all agentic rounds)", "safety")
-	r.Register("GITCHAT_SESSION_MAX_COST_USD", "1.00", "Soft cap on cumulative session cost in USD; UI prompts before exceeding", "safety")
 
 	// ── session ───────────────────────────────────────────────────
 	r.Register("GITCHAT_SESSION_TTL", "168h", "Browser session TTL (Go duration string)", "session")

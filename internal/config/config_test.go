@@ -21,6 +21,30 @@ func openTestDB(t *testing.T) *storage.DB {
 	return db
 }
 
+func TestRetiredSettingsLeaveOverridesUntouched(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	retired := map[string]string{
+		"GITCHAT_SESSION_MAX_COST_USD": "0.50",
+		"GITCHAT_MAX_HISTORY_DIFF":     "2048",
+	}
+	if err := db.SetConfigOverrides(ctx, retired); err != nil {
+		t.Fatal(err)
+	}
+	r := config.New(db)
+	config.RegisterDefaults(r)
+	for _, entry := range r.All(ctx) {
+		if _, ok := retired[entry.Key]; ok {
+			t.Errorf("still advertising %s", entry.Key)
+		}
+	}
+	for key, want := range retired {
+		if got, ok, err := db.GetConfigOverride(ctx, key); err != nil || !ok || got != want {
+			t.Errorf("override for %s changed: %q, %t, %v", key, got, ok, err)
+		}
+	}
+}
+
 func TestRegistryGetDefault(t *testing.T) {
 	db := openTestDB(t)
 	r := config.New(db)

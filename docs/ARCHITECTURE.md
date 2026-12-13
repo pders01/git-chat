@@ -35,6 +35,12 @@ principal. Local mode refuses non-loopback addresses. Knowledge cards retain the
 commit and blob provenance used to derive them so changed source can invalidate
 stale answers.
 
+The chat service builds model context from repository metadata, recent commits,
+a bounded tree and overview, supported `@path` mentions and session history.
+It replays persisted tool results, not new reads inferred from assistant prose.
+When available, `get_diff` supplies patches to the model. No client-side marker
+expansion or particular renderer is required.
+
 ## Protocol
 
 `proto/gitchat/v1` remains the source of truth. Buf generates Go messages and

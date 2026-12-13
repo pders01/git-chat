@@ -56,6 +56,18 @@ and `LLM_*` environment variables. Common settings include:
 - `LLM_API_KEY` — provider API key.
 - `GITCHAT_WEBHOOK_URL` — optional Slack or Discord webhook.
 
+The server limits tool rounds and tokens per turn, not cost per session.
+Applications must obtain approval and enforce spending policies before
+forwarding requests. The old `GITCHAT_SESSION_MAX_COST_USD` setting was a
+client hint, not a server limit. It is no longer advertised.
+
+Chat replies use ordinary Markdown. With tools enabled, the model can request
+`get_diff` for patch content. The CLI enables tools with `--tools`; without
+tools the model must rely on the supplied context. Older `[[diff …]]`
+references remain literal in stored messages and follow-up prompts. They no
+longer trigger Git reads, and `GITCHAT_MAX_HISTORY_DIFF` is retired. Neither
+change deletes saved configuration overrides or rewrites session history.
+
 ## Development
 
 ```bash

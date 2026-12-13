@@ -147,16 +147,16 @@ func (s *Service) llmParams(ctx context.Context) (model string, temp float32, ma
 // is nil (tests that construct Service directly) or the key isn't
 // registered.
 const (
-	defaultMaxMessageBytes       = 32 * 1024
-	defaultMaxHistoryTurns       = 20
-	defaultMaxTitleLen           = 48
-	defaultTitleTimeout          = 15 * time.Second
-	defaultCardTimeout           = 10 * time.Second
-	defaultMaxAttachmentsPerMsg  = 8
-	defaultMaxAttachmentBytes    = 10 * 1024 * 1024
-	defaultMaxAttachmentTotal    = 20 * 1024 * 1024
-	defaultToolLoopMax           = 8
-	defaultToolLoopMaxTokens     = 100_000
+	defaultMaxMessageBytes      = 32 * 1024
+	defaultMaxHistoryTurns      = 20
+	defaultMaxTitleLen          = 48
+	defaultTitleTimeout         = 15 * time.Second
+	defaultCardTimeout          = 10 * time.Second
+	defaultMaxAttachmentsPerMsg = 8
+	defaultMaxAttachmentBytes   = 10 * 1024 * 1024
+	defaultMaxAttachmentTotal   = 20 * 1024 * 1024
+	defaultToolLoopMax          = 8
+	defaultToolLoopMaxTokens    = 100_000
 	// defaultCardPromotionThreshold is the minimum number of similar
 	// past user messages (via FTS5) required before a question gets
 	// promoted to a knowledge card. Set to 2 so the first ask always
@@ -169,7 +169,6 @@ const (
 	defaultMaxInjectedFileBytes    = 4 * 1024
 	defaultMaxTotalInjectedBytes   = 12 * 1024
 	defaultMaxBaselineContextBytes = 4 * 1024
-	defaultMaxHistoryDiffBytes     = 4 * 1024
 	defaultMaxTreeLines            = 60
 	defaultMaxTreeBytes            = 2 * 1024
 	defaultRecentCommitCount       = 5
@@ -635,9 +634,6 @@ func (s *Service) runLLMAndPersist(
 	if err != nil {
 		return connect.NewError(connect.CodeInternal, err)
 	}
-	msgs := s.buildPrompt(ctx, sc.repo, history, sc.text, currentAttachments, historyAttachments, historyToolEvents)
-
-	// Build tool specs once.
 	var toolSpecs []llm.ToolSpec
 	if s.Tools != nil {
 		for _, sp := range s.Tools.Specs() {
@@ -648,6 +644,9 @@ func (s *Service) runLLMAndPersist(
 			})
 		}
 	}
+
+	// Describe only the tools offered in this request.
+	msgs := s.buildPrompt(ctx, sc.repo, history, sc.text, currentAttachments, historyAttachments, historyToolEvents, toolSpecs)
 
 	// Run the agentic loop.
 	assistantText, finalIn, finalOut, persistedEvents, llmErr := s.agenticLoop(
@@ -1105,4 +1104,3 @@ func protoRole(s string) gitchatv1.MessageRole {
 		return gitchatv1.MessageRole_MESSAGE_ROLE_UNSPECIFIED
 	}
 }
-

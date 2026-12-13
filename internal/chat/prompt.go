@@ -24,20 +24,9 @@ import (
 //	GITCHAT_MAX_FILE_BYTES      — per @-file injection cap (default 4096)
 //	GITCHAT_MAX_TOTAL_INJECT    — total @-file budget per turn (default 12288)
 //	GITCHAT_MAX_BASELINE_BYTES  — overview doc cap (default 4096)
-//	GITCHAT_MAX_HISTORY_DIFF    — per-diff in history expansion (default 4096)
-
-// diffMarkerPattern matches [[diff]] or [[diff key=value …]] in
-// historical assistant messages and headless API output.
-var diffMarkerPattern = regexp.MustCompile(`\[\[diff(?:\s+([^\]\n]+))?\]\]`)
-
-// diffAttrPattern matches key=value pairs inside a marker's attr
-// list, accepting either bare values or "double-quoted" values with
-// spaces.
-var diffAttrPattern = regexp.MustCompile(`(\w+)=(?:"([^"]*)"|(\S+))`)
 
 // recentCommits returns a short git log (last 5 commits) for baseline
-// context. Lets the model answer "what changed recently?" without the
-// user switching to the log tab. ~200 bytes, negligible context cost.
+// context so recent changes are available even without tools.
 func (s *Service) recentCommits(ctx context.Context, r *repo.Entry) string {
 	n := s.cfgInt(ctx, "GITCHAT_RECENT_COMMITS", defaultRecentCommitCount)
 	commits, _, err := r.ListCommits(ctx, "", n, 0, "")
@@ -92,6 +81,7 @@ func (s *Service) buildPrompt(
 	currentAttachments []llm.Attachment,
 	historyAttachments map[string][]*storage.AttachmentRow,
 	historyToolEvents map[string][]*storage.ToolEventRow,
+	toolSpecs []llm.ToolSpec,
 ) []llm.Message {
 	// Prompt is split into two system messages so providers that
 	// support explicit caching (Anthropic) can pin the stable prefix.
@@ -102,7 +92,7 @@ func (s *Service) buildPrompt(
 	// without explicit cache controls also benefit because most
 	// servers hash-match a stable prefix automatically.
 	var stable strings.Builder
-	stable.WriteString(s.baseSystemPromptStable(repoEntry))
+	stable.WriteString(baseSystemPromptStable(repoEntry.Label, toolSpecs))
 	if tree := s.baselineTree(ctx, repoEntry); tree != "" {
 		stable.WriteString("\n\n## Repository layout (2 levels)\n\n")
 		stable.WriteString(tree)
@@ -130,18 +120,10 @@ func (s *Service) buildPrompt(
 		volatile.WriteString(inj)
 	}
 
-	// Per-turn memoization so repeated references to the same (from,
-	// to, path) tuple in history hit go-git exactly once.
-	diffCache := map[string]string{}
-
 	msgs := make([]llm.Message, 0, len(sessionHistory)+3)
 	msgs = append(msgs, llm.Message{Role: llm.RoleSystem, Content: stable.String()})
 	msgs = append(msgs, llm.Message{Role: llm.RoleSystem, Content: volatile.String()})
 	for _, m := range sessionHistory {
-		content := m.Content
-		if m.Role == "assistant" && diffMarkerPattern.MatchString(content) {
-			content = s.expandHistoryDiffMarkers(ctx, repoEntry, content, diffCache)
-		}
 		var atts []llm.Attachment
 		if m.Role == "user" {
 			if rows, ok := historyAttachments[m.ID]; ok {
@@ -170,7 +152,7 @@ func (s *Service) buildPrompt(
 		}
 		msgs = append(msgs, llm.Message{
 			Role:        llm.Role(m.Role),
-			Content:     content,
+			Content:     m.Content,
 			Attachments: atts,
 			ToolCalls:   toolCalls,
 		})
@@ -196,145 +178,34 @@ func (s *Service) buildPrompt(
 	return msgs
 }
 
-// expandHistoryDiffMarkers replaces every `[[diff …]]` marker in a
-// historical assistant message with a fenced ```diff block carrying
-// the actual patch text. The user already saw the rendered diff in
-// the UI at the time; this pass makes the content available to the
-// LLM so follow-up questions like "explain those changes" have real
-// content to ground on.
-//
-// Unresolvable markers are left as-is — it's better for the model to
-// see the raw marker than to silently drop a reference it might have
-// been about to explain.
-func (s *Service) expandHistoryDiffMarkers(ctx context.Context, r *repo.Entry, text string, cache map[string]string) string {
-	maxDiff := s.cfgInt(ctx, "GITCHAT_MAX_HISTORY_DIFF", defaultMaxHistoryDiffBytes)
-	return diffMarkerPattern.ReplaceAllStringFunc(text, func(match string) string {
-		sub := diffMarkerPattern.FindStringSubmatch(match)
-		attrs := ""
-		if len(sub) > 1 {
-			attrs = sub[1]
-		}
-		from, to, path := parseMarkerAttrs(attrs)
-		cacheKey := from + "|" + to + "|" + path
-		if cached, ok := cache[cacheKey]; ok {
-			return cached
-		}
-		diff, _, _, empty, _, err := r.GetDiff(ctx, from, to, path, "", false, false, false)
-		if err != nil {
-			cache[cacheKey] = match
-			return match
-		}
-		var expansion string
-		if empty {
-			expansion = fmt.Sprintf("(no changes for %s)", cacheKey)
-		} else {
-			body := diff
-			if len(body) > maxDiff {
-				body = body[:maxDiff] + "\n… (diff truncated for history)\n"
-			}
-			expansion = "\n```diff\n" + body + "\n```\n"
-		}
-		cache[cacheKey] = expansion
-		return expansion
-	})
-}
-
-// parseMarkerAttrs extracts from/to/path from a marker's attribute
-// text (everything inside "[[diff …]]" after the "diff" keyword).
-// Missing attributes stay empty so the caller relies on GetDiff's
-// defaults (empty to = HEAD, empty from = parent of to, empty path =
-// whole commit).
-func parseMarkerAttrs(attrs string) (from, to, path string) {
-	for _, m := range diffAttrPattern.FindAllStringSubmatch(attrs, -1) {
-		key := m[1]
-		val := m[2]
-		if val == "" {
-			val = m[3]
-		}
-		switch key {
-		case "from":
-			from = val
-		case "to":
-			to = val
-		case "path":
-			path = val
-		}
-	}
-	return
-}
-
 // baseSystemPromptStable returns the cache-friendly portion of the
 // system prompt: the rules, the repository name, but NOT HEAD or
 // recent-state facts. Volatile context (HEAD SHA, recent commits,
 // @-mentions) lives in a second system block so it can change per
 // turn without invalidating the cached prefix.
-func (s *Service) baseSystemPromptStable(r *repo.Entry) string {
-	return fmt.Sprintf(
-		`You are a concise, accurate assistant embedded in a UI for the git repository %q. You can answer general programming and software-engineering questions as well as repo-specific ones. When the question relates to this repository, ground your answer in the context provided below.
+func baseSystemPromptStable(label string, toolSpecs []llm.ToolSpec) string {
+	prompt := fmt.Sprintf(`You are a concise, accurate assistant for the Git repository %q. Answer general programming questions as well as repository-specific ones.
 
 Rules:
-- Prefer short, focused replies. No filler, no restating the question.
-- Cite file paths in backticks, e.g. `+"`internal/auth/service.go`"+`.
-- If you need a file's contents to answer a question, use the read_file tool to fetch it yourself. Do NOT tell the user to @-mention a file when you could just read it with a tool call. The @ syntax is a convenience for users to proactively attach files, not a prerequisite you should demand.
-- If the user asks "what is this project" and you have not been shown an overview document, describe only what you can justify from the top-level contents listing. Do not extrapolate from the repository name.
-- When the user mentions a file with @, its resolution result appears in a "Files you were shown" block below. Each entry is either the file's content OR a "NOT FOUND" line. If a path was NOT FOUND, tell the user explicitly that the path does not exist and ask them to double-check — do NOT ask them to re-send the same @-mention.
-- Never invent file paths. Only reference paths you can see in the top-level listing or that have appeared in the conversation already.
-- NEVER cite line numbers, function signatures, or quote code from files you have not actually read in this conversation (either via @-mention or via a tool call). If you have only seen a directory listing or a file name, use read_file to read it rather than fabricating contents.
-- Be proactive with tools. When the user asks about code, changes, or how something works, use your tools (read_file, get_diff, search_code, outline, etc.) to gather information yourself. Do NOT ask the user to be more specific or to @-mention files when you can look things up. Use the recent commits list and repository layout to decide where to start. Only ask for clarification when the question is genuinely ambiguous (e.g. which of several unrelated topics).
-- When using tools, if a search returns no matches or only unrelated files, keep searching with different terms (related concepts, function names, constants, comments) before attempting to answer. Do NOT guess at implementation details. If after several searches you still cannot find what you need, tell the user what you tried and ask for a hint.
+- Prefer short, focused replies. Cite file paths in backticks.
+- Ground repository claims in the supplied context. Never invent paths or infer behavior from the repository name. Only quote code or cite line numbers and signatures from files you actually read.
+- Check the "Files you were shown" block for @ mentions. Report missing paths explicitly and ask the user to check the spelling.
+- Explain changes in ordinary Markdown. When asked for a patch, quote actual patch text in a fenced diff block. Identify partial results. A reference in an earlier message is not evidence of the patch contents.
+- If evidence is insufficient, say what is missing and ask for the relevant information rather than guessing.`, label)
 
-## Showing diffs
-
-When the user asks about changes to a file, a commit, or "the latest
-change", you do NOT need the file contents or the git history in your
-context. Instead, emit a diff-request marker on its own line:
-
-    [[diff from=<ref> to=<ref> path=<file>]]
-
-The client will replace this marker with a syntax-highlighted diff
-rendered from the actual repository. Ref syntax: HEAD, HEAD~1, HEAD^,
-HEAD~3, a branch name, a short or full SHA.
-
-### Shapes
-
-- Single file, latest change:            `+"`[[diff path=Y]]`"+`
-- Single file in a specific commit:      `+"`[[diff to=X path=Y]]`"+`
-- Single file between two refs:          `+"`[[diff from=A to=B path=Y]]`"+`
-- Whole commit, all files it touched:    `+"`[[diff to=X]]`"+` (omit path)
-- Latest commit, all files:              `+"`[[diff]]`"+` (omit everything; defaults to HEAD vs HEAD^)
-
-Defaults: omit `+"`from=`"+` to use the parent of `+"`to`"+`; omit `+"`to=`"+` to use HEAD; omit `+"`path=`"+` to include every file changed in the range.
-
-### Example — single file
-
-User: "Show me the latest change to internal/repo/reader.go"
-
-Your reply (exactly this, one marker on its own line, no fenced code block):
-
-Here is the latest change to `+"`internal/repo/reader.go`"+`:
-
-[[diff path=internal/repo/reader.go]]
-
-### Example — whole commit
-
-User: "Show me the diff of the most recent commit"
-
-Your reply:
-
-Here is the most recent commit:
-
-[[diff]]
-
-### Do NOT
-
-- Do NOT say "I cannot show the diff because I do not have the file contents." You do not need them. Just emit the marker.
-- Do NOT wrap the marker in a fenced code block. It must appear on its own line as plain text.
-- Do NOT wrap the marker in inline-code backticks like `+"`[[diff]]`"+`. It must appear as bare text with no surrounding punctuation of any kind — no backticks, no quotes, no brackets. The client rewrites the marker into a diff block itself.
-- Do NOT put anything else on the same line as the marker. Prose goes on the lines before or after it, never adjacent.
-- Do NOT invent file paths; use real paths from the repository listing.
-- Do NOT emit a diff marker for a diff the user has already seen. If earlier turns in this conversation already contain a fenced `+"`"+`diff`+"`"+` code block covering the same changes the user is asking about, just explain using that content — the user already has the diff on screen. Re-emitting would render a duplicate. You may emit a NEW marker only when the user is asking about different changes than what's already shown.`,
-		r.Label,
-	)
+	if len(toolSpecs) == 0 {
+		return prompt
+	}
+	prompt += "\n- Use the available tools to gather missing evidence before asking the user. If a search fails, try related terms."
+	for _, spec := range toolSpecs {
+		switch spec.Name {
+		case "read_file":
+			prompt += "\n- Use read_file for file contents rather than asking the user to attach a file you can read."
+		case "get_diff":
+			prompt += "\n- Use get_diff to inspect requested changes when the relevant patch is not already in context."
+		}
+	}
+	return prompt
 }
 
 // baselineTree returns a two-level flat listing of the repo: the top

@@ -3,58 +3,36 @@ package chat
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	gitchatv1 "github.com/pders01/git-chat/gen/go/gitchat/v1"
+	"github.com/pders01/git-chat/internal/chat/llm"
 )
 
-func TestParseMarkerAttrs(t *testing.T) {
-	tests := []struct {
-		name             string
-		attrs            string
-		wantFrom, wantTo string
-		wantPath         string
+func TestPromptUsesOnlyAvailableTools(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		specs      []llm.ToolSpec
+		read, diff bool
 	}{
-		{
-			name:  "empty string",
-			attrs: "",
-		},
-		{
-			name:     "all three bare values",
-			attrs:    "from=abc to=def path=file.go",
-			wantFrom: "abc",
-			wantTo:   "def",
-			wantPath: "file.go",
-		},
-		{
-			name:     "quoted value with spaces",
-			attrs:    `from="multi word" to=HEAD`,
-			wantFrom: "multi word",
-			wantTo:   "HEAD",
-		},
-		{
-			name:     "path only",
-			attrs:    "path=file.go",
-			wantPath: "file.go",
-		},
-		{
-			name:     "unknown keys ignored",
-			attrs:    "from=a unknown=ignored to=b",
-			wantFrom: "a",
-			wantTo:   "b",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			from, to, path := parseMarkerAttrs(tt.attrs)
-			if from != tt.wantFrom {
-				t.Errorf("from = %q, want %q", from, tt.wantFrom)
+		{"disabled", nil, false, false},
+		{"files only", []llm.ToolSpec{{Name: "read_file"}}, true, false},
+		{"diff only", []llm.ToolSpec{{Name: "get_diff"}}, false, true},
+		{"both", []llm.ToolSpec{{Name: "read_file"}, {Name: "get_diff"}}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt := baseSystemPromptStable("garden", tc.specs)
+			if strings.Contains(prompt, "read_file") != tc.read || strings.Contains(prompt, "get_diff") != tc.diff {
+				t.Fatalf("tool instructions do not match registry: %s", prompt)
 			}
-			if to != tt.wantTo {
-				t.Errorf("to = %q, want %q", to, tt.wantTo)
+			for _, obsolete := range []string{"[[diff", "embedded in a UI", "The client will"} {
+				if strings.Contains(prompt, obsolete) {
+					t.Errorf("prompt still assumes client behavior: %q", obsolete)
+				}
 			}
-			if path != tt.wantPath {
-				t.Errorf("path = %q, want %q", path, tt.wantPath)
+			if !strings.Contains(prompt, "fenced diff") {
+				t.Error("missing portable patch instructions")
 			}
 		})
 	}
